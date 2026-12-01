@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4 — 2026-12-01
+
+### Fixed
+
+- Running World Clock again opens Settings even when the first copy is still starting. Concurrent launches share one clock process.
+- If the previous copy is already closing and has stopped accepting requests, the new launch waits for it to release the instance before starting. Windows also releases the instance after an unexpected exit.
+
 ## 0.5.3 — 2026-11-07
 
 Reveal desktop clocks directly from the notification-area icon while keeping the context menu independent.
