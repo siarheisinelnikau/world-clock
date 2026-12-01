@@ -5,6 +5,7 @@ mod appearance;
 mod capture;
 mod desktop;
 mod i18n;
+mod instance;
 mod render;
 mod render_diagnostic;
 mod reservation;

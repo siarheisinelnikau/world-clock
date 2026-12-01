@@ -2,6 +2,7 @@ use crate::{
     appearance::{self, CardStyle},
     desktop,
     i18n::{self, LANGUAGES, tr},
+    instance,
     render::{Cadence, RefreshGate},
     reservation,
     settings::{self, Clock, MAX_CLOCKS, Settings},
@@ -22,13 +23,12 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::LibraryLoader::GetModuleHandleW,
         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
     core::w,
 };
 
-const CLASS: windows_sys::core::PCWSTR = w!("WorldClock.Desktop.v1");
 const TRAY_CLASS: windows_sys::core::PCWSTR = w!("WorldClock.Tray.v1");
 const EDIT_CLASS: windows_sys::core::PCWSTR = w!("WorldClock.Settings.v1");
 const TASKBAR_CLASS: windows_sys::core::PCWSTR = w!("WorldClock.Taskbar.v2");
@@ -37,7 +37,6 @@ const APPEARANCE: i32 = 233;
 const MOVE: u32 = 104;
 const TRAY_MSG: u32 = WM_APP + 1;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
-const REOPEN_MSG: u32 = WM_APP + 2;
 const SHOW: u32 = 100;
 const SETTINGS: u32 = 101;
 const UPDATES: u32 = 105;
@@ -96,6 +95,8 @@ impl Editor {
 
 struct App {
     isolated: bool,
+    accepts_relaunch: Cell<bool>,
+    opening_editor: Cell<bool>,
     taskbar_diagnostic: bool,
     reservation: RefCell<reservation::Controller>,
     reservation_hint: RefCell<String>,
@@ -215,35 +216,34 @@ pub fn run() {
         }
     };
     let isolated = diagnostic.is_some() || capture.is_some();
+    let _primary = if isolated {
+        None
+    } else {
+        match instance::acquire() {
+            Ok(Some(primary)) => Some(primary),
+            Ok(None) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            Err(cause) => {
+                eprintln!("{cause}");
+                error(null_mut(), "World Clock could not start.");
+                return;
+            }
+        }
+    };
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_BAR_CLASSES,
         });
-        let mutex_name = if isolated {
-            format!("Local\\WorldClock.Diagnostic.{}", std::process::id())
-        } else {
-            "Local\\WorldClock.Portable.v1".into()
-        };
-        let mutex = CreateMutexW(null(), 0, wide(&mutex_name).as_ptr());
-        if mutex.is_null() {
-            error(null_mut(), "World Clock could not start.");
-            return;
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let existing = FindWindowW(CLASS, null());
-            if !existing.is_null() {
-                PostMessageW(existing, REOPEN_MSG, 0, 0);
-            }
-            CloseHandle(mutex);
-            return;
-        }
         let instance = GetModuleHandleW(null());
         let main_class = if isolated {
             w!("WorldClock.RenderDiagnostic")
         } else {
-            CLASS
+            instance::WINDOW_CLASS
         };
         let mut icon = null_mut();
         let mut small_icon = null_mut();
@@ -251,7 +251,6 @@ pub fn run() {
             || LoadIconMetric(instance, 1usize as _, LIM_SMALL, &mut small_icon) < 0
         {
             error(null_mut(), "Could not load the embedded application icons.");
-            CloseHandle(mutex);
             return;
         }
         for (class, proc, background) in [
@@ -295,7 +294,6 @@ pub fn run() {
             };
             if RegisterClassExW(&wc) == 0 {
                 error(null_mut(), "Could not create the application window.");
-                CloseHandle(mutex);
                 return;
             }
         }
@@ -330,6 +328,8 @@ pub fn run() {
         theme::set_theme(config.theme);
         let state = Rc::new(App {
             isolated,
+            accepts_relaunch: Cell::new(false),
+            opening_editor: Cell::new(false),
             taskbar_diagnostic,
             reservation: RefCell::new(reservation::Controller::default()),
             reservation_hint: RefCell::new(String::new()),
@@ -386,7 +386,6 @@ pub fn run() {
         );
         if hwnd.is_null() {
             error(null_mut(), "Could not create the clock panel.");
-            CloseHandle(mutex);
             return;
         }
         state.hwnd.set(hwnd);
@@ -409,7 +408,6 @@ pub fn run() {
         if tray_hwnd.is_null() {
             error(hwnd, "Could not create the notification-area host.");
             DestroyWindow(hwnd);
-            CloseHandle(mutex);
             return;
         }
         state.tray_hwnd.set(tray_hwnd);
@@ -427,7 +425,6 @@ pub fn run() {
                 DestroyWindow(state.editor_hwnd.get());
             }
             DestroyWindow(hwnd);
-            CloseHandle(mutex);
             APP.with(|a| *a.borrow_mut() = None);
             DestroyIcon(icon);
             DestroyIcon(small_icon);
@@ -460,7 +457,6 @@ pub fn run() {
             if bar.is_null() {
                 error(hwnd, "Could not create the taskbar clock.");
                 DestroyWindow(hwnd);
-                CloseHandle(mutex);
                 return;
             }
         }
@@ -486,6 +482,7 @@ pub fn run() {
         }
         SetTimer(hwnd, 1, 250, None);
         state.poll_updates();
+        state.accepts_relaunch.set(!isolated);
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             let editor = state.editor_hwnd.get();
@@ -500,7 +497,6 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
         state.clear_tray();
-        CloseHandle(mutex);
         APP.with(|a| *a.borrow_mut() = None);
         DestroyIcon(icon);
         DestroyIcon(small_icon);
@@ -1650,9 +1646,13 @@ impl App {
     }
 
     unsafe fn open_editor(&self) {
+        if self.opening_editor.replace(true) {
+            return;
+        }
         unsafe {
             self.create_editor(true);
         }
+        self.opening_editor.set(false);
     }
 
     unsafe fn create_editor(&self, visible: bool) {
@@ -2696,7 +2696,15 @@ unsafe extern "system" fn desktop_proc(
                 }
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
-            REOPEN_MSG => {
+            instance::REOPEN => {
+                if !a.accepts_relaunch.get()
+                    || a.opening_editor.get()
+                    || !a.updates.try_borrow().is_ok_and(|updates| {
+                        !matches!(updates.state(), rust_auto_updator::State::Installing)
+                    })
+                {
+                    return instance::RETRY;
+                }
                 a.open_editor();
                 0
             }
@@ -2715,6 +2723,7 @@ unsafe extern "system" fn desktop_proc(
                 1
             }
             WM_DESTROY => {
+                a.accepts_relaunch.set(false);
                 let e = a.editor_hwnd.get();
                 if !e.is_null() {
                     DestroyWindow(e);
