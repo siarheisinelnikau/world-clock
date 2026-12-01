@@ -24,7 +24,9 @@ Quit a running copy from the tray before rebuilding into the same `dist/WorldClo
 
 | File | Responsibility |
 | --- | --- |
-| `src/app.rs` | Application windows, settings, tray, and event handling |
+| `src/app.rs` | Application startup, settings, tray, and event handling |
+| `src/app/update_window.rs` | Native Updates window, status, controls, and installation handoff |
+| `src/instance.rs` | Primary-instance ownership and Windows relaunch forwarding |
 | `src/desktop.rs` | Keep desktop widgets visible when Explorer raises the desktop |
 | `src/appearance.rs` | Card styles and the visual appearance editor |
 | `src/ui.rs` | Rendering, text layout, and layered windows |
@@ -34,7 +36,8 @@ Quit a running copy from the tray before rebuilding into the same `dist/WorldClo
 | `src/i18n.rs`, `locales/*.json` | Explicit interface catalogs and coverage checks |
 | `src/theme.rs` | Native Light/Dark colors and control theming |
 | `src/capture.rs` | Isolated native Settings PNG capture |
-| `src/update.rs` | Background GitHub release checks, verified downloads, replacement and restart |
+| `src/updates.rs` | Configuration and messages for the shared updater |
+| `src/update.rs` | Compatibility with older update helpers |
 
 `--capture-settings C:/absolute/settings.png --language ru --theme dark` prints the actual native Settings client to PNG and exits. It uses fixture clocks, disables network/tray/monitoring, and never loads or saves user preferences. Language codes: `en`, `ru`, `fr`, `de`, `es`, `it`; themes: `light`, `dark`. This static proof does not certify idle or interactive behavior.
 

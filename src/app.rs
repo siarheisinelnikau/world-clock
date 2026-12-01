@@ -65,7 +65,7 @@ const THEME: i32 = 236;
 const TASKBAR_PLACEMENT: i32 = 237;
 const TASKBAR_BACKGROUND: i32 = 238;
 const TASKBAR_HINT: i32 = 239;
-const UPDATES_CLASS: windows_sys::core::PCWSTR = w!("WorldClock.Updates.v1");
+mod update_window;
 
 thread_local! { static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) }; }
 fn app() -> Rc<App> {
@@ -102,10 +102,7 @@ struct App {
     reservation_hint: RefCell<String>,
     diagnostic: RefCell<Option<crate::render_diagnostic::Diagnostic>>,
     updates: RefCell<rust_auto_updator::Controller>,
-    update_dialog: Cell<HWND>,
-    update_status: RefCell<String>,
-    update_buttons: Cell<(bool, bool)>,
-    update_announced: Cell<bool>,
+    update_window: update_window::View,
     small_icon: HICON,
     settings: RefCell<Settings>,
     zones: Vec<Zone>,
@@ -270,8 +267,8 @@ pub fn run() {
                 null_mut(),
             ),
             (
-                UPDATES_CLASS,
-                Some(updates_window_proc as unsafe extern "system" fn(_, _, _, _) -> _),
+                update_window::CLASS,
+                Some(update_window::window_proc as unsafe extern "system" fn(_, _, _, _) -> _),
                 null_mut(),
             ),
             (
@@ -338,10 +335,7 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION"),
                 "Starting update worker.",
             )),
-            update_dialog: Cell::new(null_mut()),
-            update_status: RefCell::new(String::new()),
-            update_buttons: Cell::new((false, false)),
-            update_announced: Cell::new(false),
+            update_window: update_window::View::default(),
             small_icon,
             settings: RefCell::new(config),
             zones,
@@ -489,7 +483,7 @@ pub fn run() {
             if !editor.is_null() && IsDialogMessageW(editor, &msg) != 0 {
                 continue;
             }
-            let updates = state.update_dialog.get();
+            let updates = state.update_window.hwnd.get();
             if !updates.is_null() && IsDialogMessageW(updates, &msg) != 0 {
                 continue;
             }
@@ -544,186 +538,6 @@ impl App {
                 && !ui::render_desktop(self.hwnd.get(), &config, &self.zones, self.moving.get())
             {
                 self.desktop_refresh.invalidate();
-            }
-        }
-    }
-
-    unsafe fn show_updates(&self) {
-        unsafe {
-            if !self.update_dialog.get().is_null() {
-                ShowWindow(self.update_dialog.get(), SW_RESTORE);
-                SetForegroundWindow(self.update_dialog.get());
-                return;
-            }
-            let dpi = GetDpiForWindow(self.hwnd.get()).max(96);
-            let p = |value| ui::px(value, dpi);
-            let mut bounds = ui::rect(0, 0, p(720), p(330));
-            let flags = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-            AdjustWindowRectExForDpi(&mut bounds, flags, 0, 0, dpi);
-            let hwnd = CreateWindowExW(
-                WS_EX_CONTROLPARENT,
-                UPDATES_CLASS,
-                wide(tr("World Clock — Updates")).as_ptr(),
-                flags,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                bounds.right - bounds.left,
-                bounds.bottom - bounds.top,
-                self.editor_hwnd.get(),
-                null_mut(),
-                GetModuleHandleW(null()),
-                null(),
-            );
-            if hwnd.is_null() {
-                error(self.hwnd.get(), "Could not open the Updates dialog.");
-                return;
-            }
-            self.update_dialog.set(hwnd);
-            let controls = [
-                ("STATIC", "", 110, 24, 20, 672, 186, 0),
-                (
-                    "BUTTON",
-                    "Check for updates on startup",
-                    102,
-                    24,
-                    216,
-                    672,
-                    28,
-                    BS_AUTOCHECKBOX as u32 | WS_TABSTOP,
-                ),
-                (
-                    "BUTTON",
-                    "Check for updates",
-                    100,
-                    24,
-                    272,
-                    250,
-                    34,
-                    WS_TABSTOP,
-                ),
-                (
-                    "BUTTON",
-                    "Download and install",
-                    101,
-                    286,
-                    272,
-                    284,
-                    34,
-                    WS_TABSTOP,
-                ),
-                ("BUTTON", "Close", IDCLOSE, 582, 272, 114, 34, WS_TABSTOP),
-            ];
-            for (class, text, id, x, y, width, height, style) in controls {
-                let control = CreateWindowExW(
-                    0,
-                    wide(class).as_ptr(),
-                    wide(tr(text)).as_ptr(),
-                    WS_CHILD | WS_VISIBLE | style,
-                    p(x),
-                    p(y),
-                    p(width),
-                    p(height),
-                    hwnd,
-                    id as usize as HMENU,
-                    GetModuleHandleW(null()),
-                    null(),
-                );
-                SendMessageW(
-                    control,
-                    WM_SETFONT,
-                    GetStockObject(DEFAULT_GUI_FONT) as usize,
-                    1,
-                );
-            }
-            SendMessageW(
-                GetDlgItem(hwnd, 102),
-                BM_SETCHECK,
-                if self.settings.borrow().check_updates_on_startup {
-                    BST_CHECKED
-                } else {
-                    BST_UNCHECKED
-                } as usize,
-                0,
-            );
-            self.update_status.borrow_mut().clear();
-            self.update_buttons.set((true, true));
-            theme::apply_window(hwnd);
-            self.poll_updates();
-            ShowWindow(hwnd, SW_SHOW);
-            SetForegroundWindow(hwnd);
-        }
-    }
-
-    unsafe fn poll_updates(&self) {
-        unsafe {
-            let enabled = self.settings.borrow().check_updates_on_startup;
-            let result = self.updates.borrow_mut().poll(enabled);
-            if result.ready_to_install {
-                if !self.editor_hwnd.get().is_null() {
-                    self.editor_command(SAVE, 0);
-                    if !self.editor_hwnd.get().is_null() {
-                        self.updates.borrow_mut().installation_failed(
-                            "Save or correct the current clock settings before installing.".into(),
-                        );
-                        return;
-                    }
-                }
-                let install = self.settings.borrow().save().and_then(|()| {
-                    let mut prepared = self
-                        .updates
-                        .borrow_mut()
-                        .take_prepared()
-                        .ok_or("Update preparation was lost.")?;
-                    rust_auto_updator::handoff(&mut prepared)
-                });
-                match install {
-                    Ok(()) => {
-                        let dialog = self.update_dialog.get();
-                        if !dialog.is_null() {
-                            DestroyWindow(dialog);
-                        }
-                        DestroyWindow(self.hwnd.get());
-                        return;
-                    }
-                    Err(error) => self.updates.borrow_mut().installation_failed(error),
-                }
-            }
-            let controller = self.updates.borrow();
-            if controller.update_available() && !self.update_announced.replace(true) {
-                let mut data: NOTIFYICONDATAW = zeroed();
-                data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-                data.hWnd = self.tray_hwnd.get();
-                data.uID = 1;
-                data.uFlags = NIF_INFO;
-                data.dwInfoFlags = NIIF_INFO;
-                for (target, text) in [
-                    (&mut data.szInfoTitle[..], "World Clock update available"),
-                    (
-                        &mut data.szInfo[..],
-                        "Open Updates from Settings or the tray menu to download and install.",
-                    ),
-                ] {
-                    let text = wide(tr(text));
-                    let count = (text.len() - 1).min(target.len() - 1);
-                    target[..count].copy_from_slice(&text[..count]);
-                }
-                Shell_NotifyIconW(NIM_MODIFY, &data);
-            }
-            let dialog = self.update_dialog.get();
-            if !dialog.is_null() {
-                let status = updates::status(&controller);
-                if status != *self.update_status.borrow() {
-                    SetWindowTextW(GetDlgItem(dialog, 110), wide(&status).as_ptr());
-                    *self.update_status.borrow_mut() = status;
-                }
-                let buttons = (
-                    controller.enabled() && !controller.state().busy(),
-                    controller.update_available(),
-                );
-                if self.update_buttons.replace(buttons) != buttons {
-                    EnableWindow(GetDlgItem(dialog, 100), i32::from(buttons.0));
-                    EnableWindow(GetDlgItem(dialog, 101), i32::from(buttons.1));
-                }
             }
         }
     }
@@ -2198,21 +2012,7 @@ impl App {
             self.filter_zones(e);
             e.loading.set(was_loading);
             theme::apply_window(self.editor_hwnd.get());
-            let updates = self.update_dialog.get();
-            if !updates.is_null() {
-                SetWindowTextW(updates, wide(tr("World Clock — Updates")).as_ptr());
-                for (id, text) in [
-                    (100, "Check for updates"),
-                    (101, "Download and install"),
-                    (102, "Check for updates on startup"),
-                    (IDCLOSE, "Close"),
-                ] {
-                    SetWindowTextW(GetDlgItem(updates, id), wide(tr(text)).as_ptr());
-                }
-                theme::apply_window(updates);
-                self.update_status.borrow_mut().clear();
-                self.poll_updates();
-            }
+            self.refresh_update_interface();
             ui::invalidate_caches();
             self.desktop_refresh.invalidate();
             self.paint_desktop(true);
@@ -2488,72 +2288,6 @@ impl App {
                 }
                 _ => {}
             }
-        }
-    }
-}
-
-unsafe extern "system" fn updates_window_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe {
-        match msg {
-            WM_ERASEBKGND => theme::erase(hwnd, wparam as HDC),
-            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-                theme::control_color(msg, wparam as HDC) as isize
-            }
-            WM_COMMAND => {
-                let a = app();
-                match (wparam & 0xffff) as i32 {
-                    100 => {
-                        a.updates.borrow_mut().check();
-                        a.poll_updates();
-                    }
-                    101 => {
-                        a.updates.borrow_mut().download_available();
-                        a.poll_updates();
-                    }
-                    102 => {
-                        let enabled = SendMessageW(GetDlgItem(hwnd, 102), BM_GETCHECK, 0, 0)
-                            == BST_CHECKED as isize;
-                        let mut config = a.settings.borrow().clone();
-                        config.check_updates_on_startup = enabled;
-                        match config.save() {
-                            Ok(()) => {
-                                *a.settings.borrow_mut() = config;
-                                if let Some(editor) = a.editor() {
-                                    editor.draft.borrow_mut().check_updates_on_startup = enabled;
-                                }
-                            }
-                            Err(message) => {
-                                error(hwnd, &message);
-                                SendMessageW(
-                                    GetDlgItem(hwnd, 102),
-                                    BM_SETCHECK,
-                                    if !enabled { BST_CHECKED } else { BST_UNCHECKED } as usize,
-                                    0,
-                                );
-                            }
-                        }
-                    }
-                    IDCLOSE | IDCANCEL => {
-                        DestroyWindow(hwnd);
-                    }
-                    _ => {}
-                }
-                0
-            }
-            WM_CLOSE => {
-                DestroyWindow(hwnd);
-                0
-            }
-            WM_DESTROY => {
-                app().update_dialog.set(null_mut());
-                0
-            }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
 }
