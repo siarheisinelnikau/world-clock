@@ -27,7 +27,7 @@ Each desktop clock has its own appearance. Use a mechanical dial for one time zo
 
 ## Get started
 
-1. Download **WorldClock-vVERSION.exe** from the [latest release](https://github.com/siarheisinelnikau/world-clock/releases/latest), for example **WorldClock-v0.5.4.exe**.
+1. Download **WorldClock-vVERSION.exe** from the [latest release](https://github.com/siarheisinelnikau/world-clock/releases/latest), for example **WorldClock-v0.5.5.exe**.
 2. Save it anywhere and run it on **64-bit Windows 10 or 11**.
 3. Right-click the clock icon in the notification area and choose **Settings**. Check the tray overflow (`^`) if the icon is hidden. Running the executable again also opens Settings. A single left click brings your existing desktop clocks above ordinary application windows without opening Settings or enabling **Always on top**; if no clocks have **On desktop** enabled, it does nothing. Repeated left clicks keep the clocks visible. Right-click opens only the menu and leaves the clocks' visibility and stacking unchanged.
 4. Add time zones and choose **On desktop** and **In taskbar** for each clock.
@@ -75,13 +75,15 @@ Your **In taskbar** selections remain independent of Windows' **Show time and da
 
 ## Settings
 
-Use **Language** and **Theme** along the bottom of Settings to switch between English, Русский, Français, Deutsch, Español, and Italiano, and between **Light** and **Dark**. Both preferences apply immediately and are saved even if you cancel unfinished clock edits. The interface language also changes date labels, relative days, tray commands, and update messages. Your clock names, time-zone IDs, and content templates stay intact. English and Light are the defaults for existing settings.
+Use **Language** and **Theme** along the bottom of Settings to switch between English, Русский, Français, Deutsch, Español, and Italiano, and between **Light** and **Dark**. Both preferences apply immediately and are saved even if you cancel unfinished clock edits. The interface language also changes date labels, relative days, tray commands, and update messages. Your clock names, time-zone IDs, and content templates stay intact. English and Dark are the defaults when a profile has no saved choice.
 
 The theme covers Settings, Appearance, and Updates. Each desktop clock keeps its own user-selected colors and opacity; changing the interface theme never overwrites those designs. Windows-provided time-zone descriptions, common color dialogs, and technical error details follow Windows or their originating component.
 
-![World Clock 0.5.4 Settings in English with the Light theme](docs/screenshots/settings-light-v0.5.4.png)
+Drag the title bar or resize the border of Settings, Appearance, or Updates. Each window remembers its own position and size across restarts. Windows moved off screen return to the nearest available work area. The desktop clocks keep their separately saved position and appearance.
 
-![World Clock 0.5.4 Settings in Russian with the Dark theme](docs/screenshots/settings-dark-ru-v0.5.4.png)
+![World Clock 0.5.5 Settings in English with the Light theme](docs/screenshots/settings-light-v0.5.5.png)
+
+![World Clock 0.5.5 Settings in Russian with the Dark theme](docs/screenshots/settings-dark-ru-v0.5.5.png)
 
 These are the actual native Settings client rendered with fixture clocks and Reserve space selected; clock labels remain user data. Captures never attach to Explorer or reserve real taskbar space.
 
@@ -107,7 +109,7 @@ cd world-clock
 .\build.ps1
 ```
 
-Output: **dist/WorldClock-vVERSION.exe** (currently **WorldClock-v0.5.4.exe**), plus **dist/SHA256SUMS.txt**. The Microsoft C runtime, application icon, and DPI manifest are embedded; the executable uses standard Windows DLLs. The filename omits an architecture suffix because each release offers one executable for x64 Windows.
+Output: **dist/WorldClock-vVERSION.exe** (currently **WorldClock-v0.5.5.exe**), plus **dist/SHA256SUMS.txt**. The Microsoft C runtime, application icon, and DPI manifest are embedded; the executable uses standard Windows DLLs. The filename omits an architecture suffix because each release offers one executable for x64 Windows.
 Rendering uses CPU rasterization and Windows GDI; there is no application OpenGL or Direct3D renderer. The native message loop sleeps between events. Hidden desktop clocks skip timer-driven rendering. Taskbar pixels update for changed time, geometry, color, visibility, or a new page when multiple clock groups are necessary; a single unchanged page is retained instead of being repainted every six seconds.
 
 Run `target/release/world-clock.exe --diagnose-render target/render-diagnostic.json` for a finite app-owned check. It uses fixture clocks and a separate window class, skips real settings/autostart writes, disables network updates and tray creation, and starts no taskbar accessibility tracker or system-taskbar overlay. The real desktop-clock painter and timer/message loop measure visible, hidden, minimized and restored windows for five seconds each after one second of settling, then save JSON and exit. Excessive CPU or raster activity ends the run early; no input is injected.

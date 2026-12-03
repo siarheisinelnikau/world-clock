@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.5 — 2026-12-03
+
+### Improved
+
+- Dark is the default when no theme has been saved. Explicit Light and Dark choices still apply immediately and survive restart.
+- Settings, Appearance, and Updates now remember their own position and size. Resizing uses the native window border. Windows return to the nearest available work area if a display disappears or the work area shrinks.
+- Windows' animation preference is respected by the mechanical second hand and taskbar backdrop. Saved clock styles are preserved.
+
 ## 0.5.4 — 2026-12-01
 
 ### Fixed

@@ -35,6 +35,7 @@ Quit a running copy from the tray before rebuilding into the same `dist/WorldClo
 | `src/settings.rs` | Registry persistence and settings migration |
 | `src/i18n.rs`, `locales/*.json` | Explicit interface catalogs and coverage checks |
 | `src/theme.rs` | Native Light/Dark colors and control theming |
+| `src/window_geometry.rs` | Normal window placement, monitor work areas, and DPI-aware dialog layout |
 | `src/capture.rs` | Isolated native Settings PNG capture |
 | `src/updates.rs` | Configuration and messages for the shared updater |
 | `src/update.rs` | Compatibility with older update helpers |

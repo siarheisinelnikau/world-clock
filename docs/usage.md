@@ -12,7 +12,9 @@ Optional settings include 12-hour time, desktop seconds, always on top, and star
 
 ## Interface language and theme
 
-The **Language** and **Theme** dropdowns in Settings apply immediately and save independently of unfinished clock edits. Choose English, Русский, Français, Deutsch, Español, or Italiano; choose Light or Dark. Existing installations start in English with the Light interface. Language changes include Settings, Appearance, Updates, tray commands, date names, and relative days. Clock labels, content templates, and Windows time-zone identifiers remain unchanged. Windows supplies localized zone descriptions and native common dialogs; detailed technical failures may retain their originating language.
+The **Language** and **Theme** dropdowns in Settings apply immediately and save independently of unfinished clock edits. Choose English, Русский, Français, Deutsch, Español, or Italiano, and choose Light or Dark. English and Dark are used when the profile has no saved choice. Language changes include Settings, Appearance, Updates, tray commands, date names, and relative days. Clock labels, content templates, and Windows time-zone identifiers remain unchanged. Windows supplies localized zone descriptions and native common dialogs; detailed technical failures may retain their originating language.
+
+Settings, Appearance, and Updates can each be moved with the title bar and resized at the border. They remember their separate positions and sizes between launches and move back into an available work area if a monitor is removed. If Windows animation effects are disabled, the mechanical second hand ticks and the taskbar backdrop changes immediately.
 
 The interface theme covers Settings, Appearance, and Updates. A clock's own face colors and transparency are part of its saved design and remain independent of this preference.
 
