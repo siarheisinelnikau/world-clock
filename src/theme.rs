@@ -19,12 +19,12 @@ use windows_sys::{
 #[serde(rename_all = "snake_case")]
 #[repr(u8)]
 pub enum Theme {
-    Dark = 1,
+    Light = 0,
     #[default]
     #[serde(other)]
-    Light = 0,
+    Dark = 1,
 }
-static CURRENT: AtomicU8 = AtomicU8::new(0);
+static CURRENT: AtomicU8 = AtomicU8::new(Theme::Dark as u8);
 pub fn set_theme(theme: Theme) {
     CURRENT.store(theme as u8, Ordering::Relaxed);
 }

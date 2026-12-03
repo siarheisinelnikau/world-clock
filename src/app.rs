@@ -3,14 +3,15 @@ use crate::{
     desktop,
     i18n::{self, LANGUAGES, tr},
     instance,
-    render::{Cadence, RefreshGate},
+    render::{self, Cadence, RefreshGate},
     reservation,
-    settings::{self, Clock, MAX_CLOCKS, Settings},
+    settings::{self, Clock, MAX_CLOCKS, Profile, Settings},
     taskbar::{self, Location, Tracker},
     taskbar_effects::{self, BackdropFade},
     theme::{self, Theme},
     time::{self, Zone, wide},
     ui, updates,
+    window_geometry::{self, Anchor},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -65,6 +66,7 @@ const THEME: i32 = 236;
 const TASKBAR_PLACEMENT: i32 = 237;
 const TASKBAR_BACKGROUND: i32 = 238;
 const TASKBAR_HINT: i32 = 239;
+mod preferences_diagnostic;
 mod update_window;
 
 thread_local! { static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) }; }
@@ -77,6 +79,7 @@ struct Editor {
     selected: Cell<usize>,
     loading: Cell<bool>,
     font: Cell<HFONT>,
+    font_dpi: Cell<u32>,
     heading_font: Cell<HFONT>,
     heading: HWND,
     controls: Vec<(i32, HWND)>,
@@ -95,6 +98,7 @@ impl Editor {
 
 struct App {
     isolated: bool,
+    profile: Option<Profile>,
     accepts_relaunch: Cell<bool>,
     opening_editor: Cell<bool>,
     taskbar_diagnostic: bool,
@@ -212,7 +216,18 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    let isolated = diagnostic.is_some() || capture.is_some();
+    let preferences = match preferences_diagnostic::Probe::from_args() {
+        Ok(probe) => probe,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    let isolated = diagnostic.is_some() || capture.is_some() || preferences.is_some();
+    let profile = preferences
+        .as_ref()
+        .map(|probe| probe.profile.clone())
+        .or_else(|| (!isolated).then(Profile::default));
     let _primary = if isolated {
         None
     } else {
@@ -295,11 +310,7 @@ pub fn run() {
             }
         }
         let zones = time::zones();
-        let mut config = if isolated {
-            Settings::default()
-        } else {
-            Settings::load()
-        };
+        let mut config = profile.as_ref().map(Profile::load).unwrap_or_default();
         if isolated {
             config.check_updates_on_startup = false;
         }
@@ -323,8 +334,10 @@ pub fn run() {
         }
         i18n::set_language(config.language);
         theme::set_theme(config.theme);
+        render::refresh_motion_preference();
         let state = Rc::new(App {
             isolated,
+            profile,
             accepts_relaunch: Cell::new(false),
             opening_editor: Cell::new(false),
             taskbar_diagnostic,
@@ -428,6 +441,19 @@ pub fn run() {
             }
             return;
         }
+        if let Some(probe) = preferences {
+            state.position_desktop(true);
+            let result = probe.verify(&state);
+            DestroyWindow(hwnd);
+            APP.with(|a| *a.borrow_mut() = None);
+            DestroyIcon(icon);
+            DestroyIcon(small_icon);
+            if let Err(error) = result {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         let _desktop_guard = (!isolated).then(|| desktop::DesktopGuard::start(hwnd));
         let excluded: i32 = 1;
         DwmSetWindowAttribute(
@@ -504,7 +530,11 @@ impl App {
             let active = IsWindowVisible(self.hwnd.get()) != 0
                 && config.clocks.iter().any(|clock| {
                     clock.desktop
-                        && Cadence::for_style(&clock.style, config.seconds) == Cadence::Sweep
+                        && Cadence::for_style(
+                            &clock.style,
+                            config.seconds,
+                            render::motion_enabled(),
+                        ) == Cadence::Sweep
                 });
             if self.sweep_timer.replace(active) != active {
                 if active {
@@ -528,7 +558,7 @@ impl App {
                     .clocks
                     .iter()
                     .filter(|c| c.desktop)
-                    .map(|c| Cadence::for_style(&c.style, config.seconds))
+                    .map(|c| Cadence::for_style(&c.style, config.seconds, render::motion_enabled()))
                     .max()
             } else {
                 None
@@ -576,12 +606,15 @@ impl App {
         self.settings.borrow().clone()
     }
     fn persist(&self) {
-        if self.isolated {
-            return;
-        }
-        if let Err(e) = self.settings.borrow().save() {
+        if let Err(e) = self.save_config(&self.settings.borrow()) {
             error(self.hwnd.get(), &e);
         }
+    }
+
+    fn save_config(&self, config: &Settings) -> Result<(), String> {
+        self.profile
+            .as_ref()
+            .map_or(Ok(()), |profile| profile.save(config))
     }
 
     unsafe fn position_desktop(&self, restore: bool) {
@@ -606,10 +639,7 @@ impl App {
             } else {
                 MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
             };
-            let mut mi: MONITORINFO = zeroed();
-            mi.cbSize = size_of::<MONITORINFO>() as u32;
-            GetMonitorInfoW(monitor, &mut mi);
-            let work = mi.rcWork;
+            let work = window_geometry::work_area(monitor);
             if restore {
                 SetWindowPos(
                     hwnd,
@@ -624,6 +654,8 @@ impl App {
             let dpi = GetDpiForWindow(hwnd).max(96);
             let (width, height, _) =
                 ui::desktop_size(&config, dpi, work.bottom - work.top - ui::px(24, dpi));
+            let width = width.min((work.right - work.left).max(1));
+            let height = height.min((work.bottom - work.top).max(1));
             let mut current: RECT = zeroed();
             GetWindowRect(hwnd, &mut current);
             let (x, y) = if restore {
@@ -685,8 +717,6 @@ impl App {
             if moving {
                 self.settings.borrow_mut().visible = true;
             }
-            let mut bounds: RECT = zeroed();
-            GetWindowRect(hwnd, &mut bounds);
             SetWindowPos(
                 hwnd,
                 if moving || self.settings.borrow().topmost {
@@ -707,13 +737,26 @@ impl App {
             self.sync_animation_timer();
             desktop::keep_above_desktop(hwnd);
             if !moving {
-                {
-                    let mut s = self.settings.borrow_mut();
-                    s.x = bounds.left;
-                    s.y = bounds.top;
-                }
-                self.persist();
+                self.remember_desktop_position();
             }
+        }
+    }
+
+    unsafe fn remember_desktop_position(&self) {
+        unsafe {
+            let hwnd = self.hwnd.get();
+            let mut bounds = RECT::default();
+            if IsIconic(hwnd) != 0
+                || GetWindowRect(hwnd, &mut bounds) == 0
+                || MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL).is_null()
+            {
+                return;
+            }
+            let mut settings = self.settings.borrow_mut();
+            settings.x = bounds.left;
+            settings.y = bounds.top;
+            drop(settings);
+            self.persist();
         }
     }
 
@@ -940,7 +983,7 @@ impl App {
                     location.foreground,
                 ),
                 now,
-                visible,
+                visible && render::motion_enabled(),
             );
             let backdrop = fade.value(now);
             self.sync_taskbar_fade_timer(fade.active(now));
@@ -1436,7 +1479,13 @@ impl App {
             );
             DestroyMenu(menu);
             PostMessageW(hwnd, WM_NULL, 0, 0);
-            match command as u32 {
+            self.tray_command(command as u32);
+        }
+    }
+
+    unsafe fn tray_command(&self, command: u32) {
+        unsafe {
+            match command {
                 SHOW => self.show_desktop(true),
                 SETTINGS => self.open_editor(),
                 UPDATES => self.show_updates(),
@@ -1483,26 +1532,16 @@ impl App {
                 SetForegroundWindow(existing);
                 return;
             }
-            let dpi = GetDpiForWindow(self.hwnd.get()).max(96);
-            let mut r = ui::rect(0, 0, ui::px(840, dpi), ui::px(624, dpi));
-            AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, 0, 0, dpi);
-            let mut desktop: RECT = zeroed();
-            GetWindowRect(self.hwnd.get(), &mut desktop);
-            let monitor = MonitorFromWindow(self.hwnd.get(), MONITOR_DEFAULTTONEAREST);
-            let mut mi: MONITORINFO = zeroed();
-            mi.cbSize = size_of::<MONITORINFO>() as u32;
-            GetMonitorInfoW(monitor, &mut mi);
-            let width = r.right - r.left;
-            let height = r.bottom - r.top;
+            let opening = window_geometry::SETTINGS.opening(self.hwnd.get(), self.profile.as_ref());
             let hwnd = CreateWindowExW(
                 WS_EX_CONTROLPARENT | WS_EX_APPWINDOW,
                 EDIT_CLASS,
                 wide(tr("World Clock — Settings")).as_ptr(),
-                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - width) / 2,
-                mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - height) / 2,
-                width,
-                height,
+                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+                opening.x(),
+                opening.y(),
+                1,
+                1,
                 self.hwnd.get(),
                 null_mut(),
                 GetModuleHandleW(null()),
@@ -1512,6 +1551,7 @@ impl App {
                 error(self.hwnd.get(), "Could not open Settings.");
                 return;
             }
+            window_geometry::SETTINGS.restore(hwnd, opening);
             self.editor_hwnd.set(hwnd);
             self.build_editor(hwnd);
             if visible {
@@ -1526,7 +1566,7 @@ impl App {
 
     unsafe fn build_editor(&self, hwnd: HWND) {
         unsafe {
-            let dpi = GetDpiForWindow(hwnd).max(96);
+            let dpi = window_geometry::SETTINGS.layout(hwnd).dpi;
             let p = |v| ui::px(v, dpi);
             let font = ui::font(p(13), 400, "Segoe UI");
             let mut controls = Vec::new();
@@ -1935,6 +1975,7 @@ impl App {
                 selected: Cell::new(0),
                 loading: Cell::new(true),
                 font: Cell::new(font),
+                font_dpi: Cell::new(dpi),
                 heading_font: Cell::new(heading_font),
                 heading,
                 controls,
@@ -1964,7 +2005,51 @@ impl App {
             self.refresh_list(&e);
             self.select_clock(&e, 0);
             e.loading.set(false);
+            self.layout_editor(hwnd);
             theme::apply_window(hwnd);
+        }
+    }
+
+    unsafe fn layout_editor(&self, hwnd: HWND) {
+        unsafe {
+            let Some(editor) = self.editor() else { return };
+            let layout = window_geometry::SETTINGS.layout(hwnd);
+            let save = editor.control(SAVE);
+            let cancel = editor.control(CANCEL);
+            let list = editor.control(LIST);
+            let font_changed = layout.dpi != editor.font_dpi.replace(layout.dpi);
+            let font = if font_changed {
+                ui::font(ui::px(13, layout.dpi), 400, "Segoe UI")
+            } else {
+                editor.font.get()
+            };
+            for &(control, bounds) in &editor.layout {
+                let horizontal = if control == save || control == cancel {
+                    Anchor::End
+                } else if bounds.left >= 328 && bounds.right >= 800 {
+                    Anchor::Stretch
+                } else {
+                    Anchor::Start
+                };
+                let vertical = if control == list {
+                    Anchor::Stretch
+                } else if bounds.top >= 345 {
+                    Anchor::End
+                } else {
+                    Anchor::Start
+                };
+                let bounds = layout.place(bounds, horizontal, vertical);
+                window_geometry::move_control(control, bounds);
+                if font_changed {
+                    SendMessageW(control, WM_SETFONT, font as usize, 1);
+                }
+            }
+            if font_changed {
+                let heading = ui::font(ui::px(22, layout.dpi), 600, "Segoe UI");
+                SendMessageW(editor.heading, WM_SETFONT, heading as usize, 1);
+                DeleteObject(editor.heading_font.replace(heading));
+                DeleteObject(editor.font.replace(font));
+            }
         }
     }
 
@@ -2104,7 +2189,7 @@ impl App {
                         } else {
                             Theme::Light
                         };
-                        if let Err(message) = config.save() {
+                        if let Err(message) = self.save_config(&config) {
                             let saved = self.settings.borrow();
                             SendMessageW(
                                 e.control(LANGUAGE),
@@ -2203,6 +2288,11 @@ impl App {
                 }
                 SAVE | IDOK => {
                     let mut draft = e.draft.borrow().clone();
+                    {
+                        let current = self.settings.borrow();
+                        // The tray can move or reveal clocks while Settings has a draft open.
+                        (draft.x, draft.y, draft.visible) = (current.x, current.y, current.visible);
+                    }
                     for (i, c) in draft.clocks.iter_mut().enumerate() {
                         c.label = c.label.trim().to_owned();
                         if c.label.is_empty() || !c.has_valid_destination() {
@@ -2234,14 +2324,15 @@ impl App {
                         .unwrap_or_default();
                     draft.taskbar_text_background = check(TASKBAR_BACKGROUND);
                     let startup = check(STARTUP);
-                    if startup != e.startup
+                    if !self.isolated
+                        && startup != e.startup
                         && let Err(err) = settings::set_startup(startup)
                     {
                         error(hwnd, &err);
                         return;
                     }
-                    if let Err(err) = draft.save() {
-                        if startup != e.startup {
+                    if let Err(err) = self.save_config(&draft) {
+                        if !self.isolated && startup != e.startup {
                             let _ = settings::set_startup(e.startup);
                         }
                         error(hwnd, &err);
@@ -2265,7 +2356,7 @@ impl App {
                     let seconds =
                         SendMessageW(e.control(SECONDS), BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
                     if let Some((style, all)) =
-                        appearance::edit(hwnd, &clock, zone, twelve, seconds)
+                        appearance::edit(hwnd, &clock, zone, twelve, seconds, self.profile.clone())
                     {
                         let mut draft = e.draft.borrow_mut();
                         if all {
@@ -2379,6 +2470,9 @@ unsafe extern "system" fn desktop_proc(
                 0
             }
             WM_TIMECHANGE | WM_SETTINGCHANGE | WM_FONTCHANGE | WM_THEMECHANGED => {
+                if msg == WM_SETTINGCHANGE {
+                    render::refresh_motion_preference();
+                }
                 ui::invalidate_caches();
                 a.minute.set(-1);
                 a.update_tray(false);
@@ -2408,14 +2502,9 @@ unsafe extern "system" fn desktop_proc(
                 0
             }
             WM_EXITSIZEMOVE => {
-                let mut r = zeroed();
-                GetWindowRect(hwnd, &mut r);
-                {
-                    let mut s = a.settings.borrow_mut();
-                    s.x = r.left;
-                    s.y = r.top;
+                if a.moving.get() {
+                    a.remember_desktop_position();
                 }
-                a.persist();
                 0
             }
             WM_NCLBUTTONDBLCLK | WM_LBUTTONDBLCLK if a.moving.get() => {
@@ -2458,6 +2547,10 @@ unsafe extern "system" fn desktop_proc(
             }
             WM_DESTROY => {
                 a.accepts_relaunch.set(false);
+                let updates = a.update_window.hwnd.get();
+                if !updates.is_null() {
+                    DestroyWindow(updates);
+                }
                 let e = a.editor_hwnd.get();
                 if !e.is_null() {
                     DestroyWindow(e);
@@ -2563,41 +2656,29 @@ unsafe extern "system" fn editor_proc(
                 0
             }
             WM_DPICHANGED => {
-                let r = &*(lparam as *const RECT);
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                // Keep native controls aligned on displays with different scaling.
-                if let Some(e) = app().editor() {
-                    let dpi = GetDpiForWindow(hwnd).max(96);
-                    let new_font = ui::font(ui::px(13, dpi), 400, "Segoe UI");
-                    for (control, r) in &e.layout {
-                        SetWindowPos(
-                            *control,
-                            null_mut(),
-                            ui::px(r.left, dpi),
-                            ui::px(r.top, dpi),
-                            ui::px(r.right - r.left, dpi),
-                            ui::px(r.bottom - r.top, dpi),
-                            SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                        SendMessageW(*control, WM_SETFONT, new_font as usize, 1);
-                    }
-                    let heading_font = ui::font(ui::px(22, dpi), 600, "Segoe UI");
-                    SendMessageW(e.heading, WM_SETFONT, heading_font as usize, 1);
-                    DeleteObject(e.heading_font.replace(heading_font));
-                    DeleteObject(e.font.replace(new_font));
-                }
+                window_geometry::SETTINGS.fit_window(hwnd, Some(*(lparam as *const RECT)));
+                app().layout_editor(hwnd);
+                0
+            }
+            WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                window_geometry::SETTINGS.fit_window(hwnd, None);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_GETMINMAXINFO => {
+                window_geometry::SETTINGS.min_track_size(hwnd, &mut *(lparam as *mut MINMAXINFO));
+                0
+            }
+            WM_SIZE if wparam != SIZE_MINIMIZED as usize => {
+                app().layout_editor(hwnd);
+                0
+            }
+            WM_EXITSIZEMOVE => {
+                window_geometry::SETTINGS.remember(hwnd, app().profile.as_ref());
                 0
             }
             WM_DESTROY => {
                 let a = app();
+                window_geometry::SETTINGS.remember(hwnd, a.profile.as_ref());
                 a.editor_hwnd.set(null_mut());
                 let e = a.editor.borrow_mut().take();
                 if let Some(e) = e {

@@ -1,7 +1,33 @@
 //! Schedule CPU-rendered frames only when their displayed time can change.
 use crate::appearance::{CardStyle, ClockFace};
-use std::cell::Cell;
-use windows_sys::Win32::Foundation::SYSTEMTIME;
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicBool, Ordering},
+};
+use windows_sys::Win32::{
+    Foundation::SYSTEMTIME,
+    UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW},
+};
+
+static MOTION_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn refresh_motion_preference() {
+    let mut enabled = 1i32;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL into the supplied buffer.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        );
+    }
+    MOTION_ENABLED.store(enabled != 0, Ordering::Relaxed);
+}
+
+pub fn motion_enabled() -> bool {
+    MOTION_ENABLED.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cadence {
@@ -11,9 +37,11 @@ pub enum Cadence {
 }
 
 impl Cadence {
-    pub fn for_style(style: &CardStyle, seconds: bool) -> Self {
+    pub fn for_style(style: &CardStyle, seconds: bool, animate: bool) -> Self {
         match style.face {
-            ClockFace::Mechanical if style.dial.second_hand && style.dial.sweep => Self::Sweep,
+            ClockFace::Mechanical if style.dial.second_hand && style.dial.sweep && animate => {
+                Self::Sweep
+            }
             ClockFace::Mechanical => Self::Second,
             ClockFace::Digital => {
                 let has_time = if style.elements.is_empty() {
@@ -118,11 +146,12 @@ mod tests {
             face: ClockFace::Mechanical,
             ..CardStyle::default()
         };
-        assert_eq!(Cadence::for_style(&style, false), Cadence::Sweep);
+        assert_eq!(Cadence::for_style(&style, false, true), Cadence::Sweep);
+        assert_eq!(Cadence::for_style(&style, false, false), Cadence::Second);
         style.dial.second_hand = false;
-        assert_eq!(Cadence::for_style(&style, false), Cadence::Second);
+        assert_eq!(Cadence::for_style(&style, false, true), Cadence::Second);
         style.face = ClockFace::Digital;
-        assert_eq!(Cadence::for_style(&style, false), Cadence::Minute);
-        assert_eq!(Cadence::for_style(&style, true), Cadence::Second);
+        assert_eq!(Cadence::for_style(&style, false, false), Cadence::Minute);
+        assert_eq!(Cadence::for_style(&style, true, true), Cadence::Second);
     }
 }

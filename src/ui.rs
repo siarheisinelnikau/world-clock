@@ -941,7 +941,8 @@ unsafe fn mechanical_surface(
                 });
             }
         }
-        let [hour, minute, second] = hand_turns(&local, style.dial.sweep);
+        let [hour, minute, second] =
+            hand_turns(&local, style.dial.sweep && crate::render::motion_enabled());
         let width = (style.dial.hand_width as f32 * radius / 90.0).max(0.7);
         for (turns, length, thickness, color) in [
             (hour, 0.48, width * 1.35, style.dial.hour_color),

@@ -19,6 +19,7 @@ mod ui;
 #[allow(dead_code)]
 mod update;
 mod updates;
+mod window_geometry;
 
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
@@ -49,6 +50,7 @@ fn main() {
         return;
     }
     if std::env::args().any(|s| s == "--preview-style") {
+        render::refresh_motion_preference();
         unsafe {
             use windows_sys::Win32::UI::Controls::*;
             InitCommonControlsEx(&INITCOMMONCONTROLSEX {
@@ -57,7 +59,7 @@ fn main() {
             });
             let clock = settings::Settings::default().clocks.remove(0);
             let zone = time::zones().remove(0);
-            appearance::edit(std::ptr::null_mut(), &clock, &zone, false, false);
+            appearance::edit(std::ptr::null_mut(), &clock, &zone, false, false, None);
         }
         return;
     }

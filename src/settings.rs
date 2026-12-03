@@ -33,6 +33,40 @@ impl TaskbarPlacement {
 const PATH: &str = "Software\\WorldClock";
 const RUN_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
+#[derive(Clone, Debug)]
+pub struct Profile(String);
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self(PATH.into())
+    }
+}
+
+impl Profile {
+    pub fn diagnostic(id: &str) -> Option<Self> {
+        (!id.is_empty() && id.len() <= 32 && id.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| Self(format!("Software\\WorldClock-Preferences-Test-{id}")))
+    }
+
+    pub fn load(&self) -> Settings {
+        self.read("Config")
+            .and_then(|value| Settings::decode(&value))
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, settings: &Settings) -> Result<(), String> {
+        self.write("Config", &settings.encode())
+    }
+
+    pub fn read(&self, name: &str) -> Option<String> {
+        read_string(&self.0, name)
+    }
+
+    pub fn write(&self, name: &str, value: &str) -> Result<(), String> {
+        write_string(&self.0, name, value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clock {
     pub zone: String,
@@ -245,12 +279,6 @@ impl Settings {
         Some(settings)
     }
 
-    pub fn load() -> Self {
-        read_string(PATH, "Config")
-            .and_then(|s| Self::decode(&s))
-            .unwrap_or_default()
-    }
-
     pub fn can_remove_clock(&self, index: usize) -> bool {
         self.clocks.len() > 1 && self.clocks.get(index).is_some_and(|c| !c.is_local())
     }
@@ -261,10 +289,6 @@ impl Settings {
         }
         self.clocks.remove(index);
         true
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        write_string(PATH, "Config", &self.encode())
     }
 }
 
@@ -430,32 +454,35 @@ mod tests {
     fn interface_preferences_round_trip_and_older_settings_keep_their_clock_data() {
         let mut settings = Settings {
             language: crate::i18n::Language::French,
-            theme: crate::theme::Theme::Dark,
             ..Settings::default()
         };
+        assert_eq!(settings.theme, crate::theme::Theme::Dark);
         settings.clocks[0].label = "Save".into();
-        let restored = Settings::decode(&settings.encode()).unwrap();
-        assert_eq!(restored.language, settings.language);
-        assert_eq!(restored.theme, settings.theme);
-        assert_eq!(restored.clocks, settings.clocks);
+        for theme in [crate::theme::Theme::Light, crate::theme::Theme::Dark] {
+            settings.theme = theme;
+            let restored = Settings::decode(&settings.encode()).unwrap();
+            assert_eq!(restored.language, settings.language);
+            assert_eq!(restored.theme, theme);
+            assert_eq!(restored.clocks, settings.clocks);
+        }
         let mut old = serde_json::to_value(&settings).unwrap();
         let values = old.as_object_mut().unwrap();
         values.remove("language");
         values.remove("theme");
         let restored = Settings::decode(&format!("WORLD_CLOCK_3\n{old}")).unwrap();
         assert_eq!(restored.language, crate::i18n::Language::English);
-        assert_eq!(restored.theme, crate::theme::Theme::Light);
+        assert_eq!(restored.theme, crate::theme::Theme::Dark);
         assert_eq!(restored.clocks, settings.clocks);
         old["language"] = "future_language".into();
         old["theme"] = "future_theme".into();
         let restored = Settings::decode(&format!("WORLD_CLOCK_3\n{old}")).unwrap();
         assert_eq!(restored.language, crate::i18n::Language::English);
-        assert_eq!(restored.theme, crate::theme::Theme::Light);
+        assert_eq!(restored.theme, crate::theme::Theme::Dark);
         assert_eq!(restored.clocks, settings.clocks);
         let legacy =
             Settings::decode("WORLD_CLOCK_1\n0\t0\t0\t1\t100\t200\n@local\tLocal\t1\t1\n").unwrap();
         assert_eq!(legacy.language, crate::i18n::Language::English);
-        assert_eq!(legacy.theme, crate::theme::Theme::Light);
+        assert_eq!(legacy.theme, crate::theme::Theme::Dark);
     }
 
     #[test]

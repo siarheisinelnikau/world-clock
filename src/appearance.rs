@@ -1,5 +1,9 @@
 use crate::i18n::{self, tr};
-use crate::theme;
+use crate::{
+    settings::Profile,
+    theme,
+    window_geometry::{self, Anchor},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -501,6 +505,8 @@ struct Control {
 }
 struct Designer {
     hwnd: Cell<HWND>,
+    profile: Option<Profile>,
+    font_dpi: Cell<u32>,
     style: RefCell<CardStyle>,
     clock: Clock,
     zone: Zone,
@@ -559,7 +565,12 @@ impl Designer {
 
     unsafe fn sync_refresh_timer(&self) {
         unsafe {
-            let interval = Cadence::for_style(&self.style.borrow(), self.seconds).timer_ms();
+            let interval = Cadence::for_style(
+                &self.style.borrow(),
+                self.seconds,
+                crate::render::motion_enabled(),
+            )
+            .timer_ms();
             if self.timer_interval.replace(interval) != interval {
                 SetTimer(self.hwnd.get(), 1, interval, None);
             }
@@ -803,7 +814,7 @@ impl Designer {
         ex: u32,
     ) -> HWND {
         unsafe {
-            let dpi = GetDpiForWindow(self.hwnd.get()).max(96);
+            let dpi = self.font_dpi.get();
             let p = |v| ui::px(v, dpi);
             let hwnd = CreateWindowExW(
                 ex,
@@ -829,6 +840,50 @@ impl Designer {
             hwnd
         }
     }
+    unsafe fn layout(&self) {
+        unsafe {
+            let hwnd = self.hwnd.get();
+            if hwnd.is_null() {
+                return;
+            }
+            let layout = window_geometry::APPEARANCE.layout(hwnd);
+            let font_changed = layout.dpi != self.font_dpi.replace(layout.dpi);
+            let font = if font_changed {
+                ui::font(ui::px(13, layout.dpi), 400, "Segoe UI")
+            } else {
+                self.font.get()
+            };
+            for control in self.controls.borrow().iter() {
+                let horizontal = if matches!(control.id, IDCANCEL | IDOK) {
+                    Anchor::End
+                } else if control.bounds.left >= 448 {
+                    Anchor::Stretch
+                } else {
+                    Anchor::Start
+                };
+                let vertical = if control.id == PREVIEW {
+                    Anchor::Stretch
+                } else if control.bounds.top >= 404 && control.bounds.left >= 448
+                    || control.bounds.top >= 530
+                {
+                    Anchor::End
+                } else {
+                    Anchor::Start
+                };
+                window_geometry::move_control(
+                    control.hwnd,
+                    layout.place(control.bounds, horizontal, vertical),
+                );
+                if font_changed {
+                    SendMessageW(control.hwnd, WM_SETFONT, font as usize, 1);
+                }
+            }
+            if font_changed {
+                DeleteObject(self.font.replace(font));
+            }
+        }
+    }
+
     unsafe fn build(&self) {
         unsafe {
             let add = |class: &str,
@@ -1755,6 +1810,19 @@ pub unsafe fn edit(
     zone: &Zone,
     twelve: bool,
     seconds: bool,
+    profile: Option<Profile>,
+) -> Option<(CardStyle, bool)> {
+    unsafe { edit_with(owner, clock, zone, twelve, seconds, profile, |_| {}) }
+}
+
+pub unsafe fn edit_with(
+    owner: HWND,
+    clock: &Clock,
+    zone: &Zone,
+    twelve: bool,
+    seconds: bool,
+    profile: Option<Profile>,
+    opened: impl FnOnce(HWND),
 ) -> Option<(CardStyle, bool)> {
     unsafe {
         let instance = GetModuleHandleW(null());
@@ -1768,31 +1836,7 @@ pub unsafe fn edit(
             ..zeroed()
         };
         RegisterClassW(&wc);
-        let dpi = if owner.is_null() {
-            GetDpiForSystem()
-        } else {
-            GetDpiForWindow(owner)
-        }
-        .max(96);
-        let mut bounds = ui::rect(0, 0, ui::px(840, dpi), ui::px(582, dpi));
-        let flags = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-        AdjustWindowRectExForDpi(
-            &mut bounds,
-            flags,
-            0,
-            WS_EX_DLGMODALFRAME
-                | WS_EX_CONTROLPARENT
-                | if owner.is_null() { WS_EX_APPWINDOW } else { 0 },
-            dpi,
-        );
-        let mut mi: MONITORINFO = zeroed();
-        mi.cbSize = size_of::<MONITORINFO>() as u32;
-        let monitor = if owner.is_null() {
-            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
-        } else {
-            MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)
-        };
-        GetMonitorInfoW(monitor, &mut mi);
+        let opening = window_geometry::APPEARANCE.opening(owner, profile.as_ref());
         let mut initial_style = clock.style.clone();
         if initial_style.height == 0 && initial_style.min_height > 0 {
             initial_style.height = initial_style.height().clamp(24, 700) as u16;
@@ -1800,13 +1844,15 @@ pub unsafe fn edit(
         }
         let mut designer = Box::new(Designer {
             hwnd: Cell::new(null_mut()),
+            profile,
+            font_dpi: Cell::new(0),
             style: RefCell::new(initial_style),
             clock: clock.clone(),
             zone: zone.clone(),
             twelve,
             seconds,
             controls: RefCell::new(Vec::new()),
-            font: Cell::new(ui::font(ui::px(13, dpi), 400, "Segoe UI")),
+            font: Cell::new(null_mut()),
             loading: Cell::new(true),
             done: Cell::new(false),
             accepted: Cell::new(false),
@@ -1818,8 +1864,6 @@ pub unsafe fn edit(
             refresh_gate: RefreshGate::default(),
             timer_interval: Cell::new(0),
         });
-        let width = bounds.right - bounds.left;
-        let height = bounds.bottom - bounds.top;
         let hwnd = CreateWindowExW(
             WS_EX_DLGMODALFRAME
                 | WS_EX_CONTROLPARENT
@@ -1830,11 +1874,11 @@ pub unsafe fn edit(
                 &[("name", clock.label.clone())],
             ))
             .as_ptr(),
-            flags,
-            mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - width) / 2,
-            mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - height) / 2,
-            width,
-            height,
+            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME,
+            opening.x(),
+            opening.y(),
+            1,
+            1,
             owner,
             null_mut(),
             instance,
@@ -1844,14 +1888,18 @@ pub unsafe fn edit(
             DeleteObject(designer.font.get());
             return None;
         }
+        window_geometry::APPEARANCE.restore(hwnd, opening);
         designer.hwnd.set(hwnd);
+        designer.layout();
         designer.build();
+        designer.layout();
         theme::apply_window(hwnd);
         EnableWindow(owner, 0);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         ShowWindow(hwnd, SW_SHOW);
         designer.sync_refresh_timer();
         SetForegroundWindow(hwnd);
+        opened(hwnd);
         let mut msg: MSG = zeroed();
         while !designer.done.get() {
             let result = GetMessageW(&mut msg, null_mut(), 0, 0);
@@ -2039,6 +2087,7 @@ unsafe extern "system" fn designer_proc(
                 0
             }
             WM_DESTROY => {
+                window_geometry::APPEARANCE.remember(hwnd, d.profile.as_ref());
                 KillTimer(hwnd, 1);
                 d.done.set(true);
                 0
@@ -2046,7 +2095,11 @@ unsafe extern "system" fn designer_proc(
             WM_TIMER => {
                 let cadence =
                     if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 && !d.interacting() {
-                        Some(Cadence::for_style(&d.style.borrow(), d.seconds))
+                        Some(Cadence::for_style(
+                            &d.style.borrow(),
+                            d.seconds,
+                            crate::render::motion_enabled(),
+                        ))
                     } else {
                         None
                     };
@@ -2056,38 +2109,35 @@ unsafe extern "system" fn designer_proc(
                 0
             }
             WM_TIMECHANGE | WM_SETTINGCHANGE | WM_FONTCHANGE | WM_THEMECHANGED => {
+                if msg == WM_SETTINGCHANGE {
+                    crate::render::refresh_motion_preference();
+                    d.sync_refresh_timer();
+                    window_geometry::APPEARANCE.fit_window(hwnd, None);
+                }
                 ui::invalidate_caches();
                 d.refresh_gate.invalidate();
                 InvalidateRect(d.control(PREVIEW), null(), 0);
                 0
             }
             WM_DPICHANGED => {
-                let r = &*(lparam as *const RECT);
-                SetWindowPos(
-                    hwnd,
-                    null_mut(),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let font = ui::font(ui::px(13, dpi), 400, "Segoe UI");
-                for c in d.controls.borrow().iter() {
-                    let r = c.bounds;
-                    SetWindowPos(
-                        c.hwnd,
-                        null_mut(),
-                        ui::px(r.left, dpi),
-                        ui::px(r.top, dpi),
-                        ui::px(r.right - r.left, dpi),
-                        ui::px(r.bottom - r.top, dpi),
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                    SendMessageW(c.hwnd, WM_SETFONT, font as usize, 1);
-                }
-                DeleteObject(d.font.replace(font));
+                window_geometry::APPEARANCE.fit_window(hwnd, Some(*(lparam as *const RECT)));
+                d.layout();
+                0
+            }
+            WM_DISPLAYCHANGE => {
+                window_geometry::APPEARANCE.fit_window(hwnd, None);
+                0
+            }
+            WM_GETMINMAXINFO => {
+                window_geometry::APPEARANCE.min_track_size(hwnd, &mut *(lparam as *mut MINMAXINFO));
+                0
+            }
+            WM_SIZE if wparam != SIZE_MINIMIZED as usize => {
+                d.layout();
+                0
+            }
+            WM_EXITSIZEMOVE => {
+                window_geometry::APPEARANCE.remember(hwnd, d.profile.as_ref());
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
