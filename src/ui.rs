@@ -1,5 +1,6 @@
 use crate::{
     appearance::{CardStyle, ClockFace, Numerals, TextElement},
+    intro::CardPose,
     settings::{Clock, Settings},
     taskbar::{self, Location},
     time::{self, Zone, wide},
@@ -984,6 +985,17 @@ unsafe fn mechanical_surface(
 }
 
 pub unsafe fn render_desktop(hwnd: HWND, s: &Settings, zones: &[Zone], moving: bool) -> bool {
+    unsafe { render_desktop_revealed(hwnd, s, zones, moving, &|_| CardPose::SETTLED) }
+}
+
+/// Draws the desktop cards, each in the pose `reveal` gives its position in the layout.
+pub unsafe fn render_desktop_revealed(
+    hwnd: HWND,
+    s: &Settings,
+    zones: &[Zone],
+    moving: bool,
+    reveal: &dyn Fn(usize) -> CardPose,
+) -> bool {
     crate::render_diagnostic::count("raster");
     unsafe {
         let mut r: RECT = zeroed();
@@ -995,12 +1007,20 @@ pub unsafe fn render_desktop(hwnd: HWND, s: &Settings, zones: &[Zone], moving: b
             return false;
         };
         let (_, _, items) = desktop_layout(s, dpi, h);
-        for item in items {
+        for (ordinal, item) in items.into_iter().enumerate() {
+            let pose = reveal(ordinal);
+            if pose.opacity <= 0.0 {
+                continue;
+            }
             let c = &s.clocks[item.index];
             let z = zones.iter().find(|z| z.key == c.zone).unwrap_or(&zones[0]);
             if let Some(mut card) = card_surface(c, &c.style, z, s.twelve, s.seconds, dpi) {
                 let src = card.pixels();
                 let dst = canvas.pixels();
+                if pose != CardPose::SETTLED {
+                    compose_card(dst, (w, h), src, &item, pose, dpi);
+                    continue;
+                }
                 for y in 0..item.h.min(h - item.y) {
                     let start = ((item.y + y) * w + item.x) as usize;
                     let len = item.w.min(w - item.x).max(0) as usize;
@@ -1029,6 +1049,69 @@ pub unsafe fn render_desktop(hwnd: HWND, s: &Settings, zones: &[Zone], moving: b
             }
         }
         canvas.upload(hwnd)
+    }
+}
+
+/// Draws a premultiplied card over `dst`, scaled about its centre, lowered by its rise and
+/// faded, with bilinear sampling.
+fn compose_card(
+    dst: &mut [u32],
+    (w, h): (i32, i32),
+    src: &[u32],
+    item: &Placement,
+    pose: CardPose,
+    dpi: u32,
+) {
+    let scale = pose.scale.max(0.05);
+    let opacity = (pose.opacity.clamp(0.0, 1.0) * 256.0) as u32;
+    let (half_w, half_h) = (item.w as f32 * 0.5, item.h as f32 * 0.5);
+    let cx = item.x as f32 + half_w;
+    let cy = item.y as f32 + half_h + pose.rise * dpi as f32 / 96.0;
+    let left = ((cx - half_w * scale).floor() as i32).clamp(0, w);
+    let right = ((cx + half_w * scale).ceil() as i32).clamp(0, w);
+    let top = ((cy - half_h * scale).floor() as i32).clamp(0, h);
+    let bottom = ((cy + half_h * scale).ceil() as i32).clamp(0, h);
+    let texel = |x: i32, y: i32| {
+        if x < 0 || y < 0 || x >= item.w || y >= item.h {
+            0
+        } else {
+            src[(y * item.w + x) as usize]
+        }
+    };
+    for y in top..bottom {
+        let v = (y as f32 + 0.5 - cy) / scale + half_h - 0.5;
+        let (y0, fy) = (v.floor() as i32, v - v.floor());
+        for x in left..right {
+            let u = (x as f32 + 0.5 - cx) / scale + half_w - 0.5;
+            let (x0, fx) = (u.floor() as i32, u - u.floor());
+            let corners = [
+                (texel(x0, y0), (1.0 - fx) * (1.0 - fy)),
+                (texel(x0 + 1, y0), fx * (1.0 - fy)),
+                (texel(x0, y0 + 1), (1.0 - fx) * fy),
+                (texel(x0 + 1, y0 + 1), fx * fy),
+            ];
+            let mut pixel = 0;
+            for shift in [0, 8, 16, 24] {
+                let value: f32 = corners
+                    .iter()
+                    .map(|&(color, weight)| ((color >> shift) & 255) as f32 * weight)
+                    .sum();
+                pixel |= (((value.round() as u32).min(255) * opacity) >> 8) << shift;
+            }
+            if pixel == 0 {
+                continue;
+            }
+            let i = (y * w + x) as usize;
+            let under = 255 - (pixel >> 24);
+            let below = dst[i];
+            dst[i] = [0, 8, 16, 24]
+                .into_iter()
+                .map(|shift| {
+                    let value = ((pixel >> shift) & 255) + ((below >> shift) & 255) * under / 255;
+                    value.min(255) << shift
+                })
+                .fold(0, |a, b| a | b);
+        }
     }
 }
 

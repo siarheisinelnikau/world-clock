@@ -66,6 +66,8 @@ const THEME: i32 = 236;
 const TASKBAR_PLACEMENT: i32 = 237;
 const TASKBAR_BACKGROUND: i32 = 238;
 const TASKBAR_HINT: i32 = 239;
+const INTRO: i32 = 224;
+mod intro_window;
 mod preferences_diagnostic;
 mod update_window;
 
@@ -98,6 +100,10 @@ impl Editor {
 
 struct App {
     isolated: bool,
+    preview_intro: bool,
+    intro: RefCell<Option<intro_window::Intro>>,
+    /// Keeps the desktop cards hidden until the launch intro reveals them.
+    intro_hides_cards: Cell<bool>,
     profile: Option<Profile>,
     accepts_relaunch: Cell<bool>,
     opening_editor: Cell<bool>,
@@ -223,7 +229,15 @@ pub fn run() {
             std::process::exit(1);
         }
     };
-    let isolated = diagnostic.is_some() || capture.is_some() || preferences.is_some();
+    let preview = match intro_window::Preview::from_args() {
+        Ok(preview) => preview,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
+    let isolated =
+        diagnostic.is_some() || capture.is_some() || preferences.is_some() || preview.is_some();
     let profile = preferences
         .as_ref()
         .map(|probe| probe.profile.clone())
@@ -287,6 +301,11 @@ pub fn run() {
                 null_mut(),
             ),
             (
+                intro_window::CLASS,
+                Some(intro_window::window_proc as unsafe extern "system" fn(_, _, _, _) -> _),
+                null_mut(),
+            ),
+            (
                 EDIT_CLASS,
                 Some(editor_proc as unsafe extern "system" fn(_, _, _, _) -> _),
                 (COLOR_WINDOW + 1) as HBRUSH,
@@ -323,6 +342,10 @@ pub fn run() {
             config.theme = capture.theme;
             config.taskbar_placement = settings::TaskbarPlacement::Reserve;
         }
+        if let Some(preview) = &preview {
+            config.language = preview.language.unwrap_or(config.language);
+            config.theme = preview.theme.unwrap_or(config.theme);
+        }
         config
             .clocks
             .retain(|c| zones.iter().any(|z| z.key == c.zone));
@@ -335,8 +358,22 @@ pub fn run() {
         i18n::set_language(config.language);
         theme::set_theme(config.theme);
         render::refresh_motion_preference();
+        if !isolated {
+            settings::refresh_startup_command();
+        }
+        // The launch intro respects Windows' animation preference and is not played at sign-in;
+        // a preview always plays.
+        let play_intro = preview.is_some()
+            || (!isolated
+                && config.show_intro
+                && render::motion_enabled()
+                && !std::env::args()
+                    .any(|arg| arg == "--settings" || arg == settings::AUTOSTART_ARG));
         let state = Rc::new(App {
             isolated,
+            preview_intro: preview.is_some(),
+            intro: RefCell::new(None),
+            intro_hides_cards: Cell::new(play_intro),
             profile,
             accepts_relaunch: Cell::new(false),
             opening_editor: Cell::new(false),
@@ -482,7 +519,7 @@ pub fn run() {
         }
         state.position_desktop(true);
         state.update_tray(true);
-        if state.settings.borrow().visible {
+        if state.settings.borrow().visible && !state.intro_hides_cards.get() {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
         if state.diagnostic.borrow().is_some() && !taskbar_diagnostic {
@@ -499,6 +536,9 @@ pub fn run() {
         }
         if std::env::args().any(|s| s == "--settings") {
             state.open_editor();
+        }
+        if play_intro {
+            state.start_intro();
         }
         SetTimer(hwnd, 1, 250, None);
         state.poll_updates();
@@ -547,7 +587,8 @@ impl App {
     }
 
     unsafe fn paint_desktop(&self, force: bool) {
-        if self.taskbar_diagnostic {
+        // The launch intro paints the cards while they appear.
+        if self.taskbar_diagnostic || self.intro_active() {
             return;
         }
         unsafe {
@@ -688,7 +729,10 @@ impl App {
             self.paint_desktop(true);
             ShowWindow(
                 hwnd,
-                if config.visible && config.clocks.iter().any(|c| c.desktop) {
+                if config.visible
+                    && config.clocks.iter().any(|c| c.desktop)
+                    && !self.intro_hides_cards.get()
+                {
                     SW_SHOWNOACTIVATE
                 } else {
                     SW_HIDE
@@ -1594,7 +1638,7 @@ impl App {
                     ONTOP => (424, 192),
                     STARTUP => (624, 192),
                     CANCEL | SAVE => (x + 130, width),
-                    LANGUAGE | THEME => (x, width),
+                    LANGUAGE | THEME | INTRO => (x, width),
                     id if id == LANGUAGE + 100 || id == THEME + 100 => (x, width),
                     _ => (
                         if x >= 278 { x + 50 } else { x },
@@ -1881,9 +1925,9 @@ impl App {
                 "COMBOBOX",
                 "",
                 THEME,
-                510,
+                484,
                 445,
-                306,
+                140,
                 120,
                 CBS_DROPDOWNLIST as u32
                     | CBS_OWNERDRAWFIXED as u32
@@ -1894,6 +1938,17 @@ impl App {
             for value in ["Light", "Dark"] {
                 SendMessageW(theme, CB_ADDSTRING, 0, wide(tr(value)).as_ptr() as isize);
             }
+            make(
+                "BUTTON",
+                "Show intro on launch",
+                INTRO,
+                644,
+                447,
+                172,
+                26,
+                BS_AUTOCHECKBOX as u32 | WS_TABSTOP,
+                0,
+            );
             make("STATIC", "TASKBAR CLOCKS", 0, 24, 482, 600, 20, 0, 0);
             make(
                 "STATIC",
@@ -1990,6 +2045,7 @@ impl App {
                 (ONTOP, s.topmost),
                 (STARTUP, e.startup),
                 (TASKBAR_BACKGROUND, s.taskbar_text_background),
+                (INTRO, s.show_intro),
             ] {
                 SendMessageW(
                     e.control(id),
@@ -2210,6 +2266,24 @@ impl App {
                         self.refresh_interface(&e);
                     }
                 }
+                INTRO if notification == BN_CLICKED => {
+                    let enabled =
+                        SendMessageW(e.control(INTRO), BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
+                    let mut config = self.settings.borrow().clone();
+                    config.show_intro = enabled;
+                    if let Err(message) = self.save_config(&config) {
+                        SendMessageW(
+                            e.control(INTRO),
+                            BM_SETCHECK,
+                            if enabled { BST_UNCHECKED } else { BST_CHECKED } as usize,
+                            0,
+                        );
+                        error(hwnd, &message);
+                        return;
+                    }
+                    e.draft.borrow_mut().show_intro = enabled;
+                    *self.settings.borrow_mut() = config;
+                }
                 UPDATE_SETTINGS => self.show_updates(),
                 LIST if notification == LBN_SELCHANGE => {
                     let selected = SendMessageW(e.control(LIST), LB_GETCURSEL, 0, 0);
@@ -2418,6 +2492,14 @@ unsafe extern "system" fn desktop_proc(
                 a.update_taskbar(false);
                 0
             }
+            WM_TIMER if wparam == intro_window::FRAME_TIMER => {
+                a.intro_frame();
+                0
+            }
+            WM_TIMER if wparam == intro_window::PREVIEW_TIMER => {
+                DestroyWindow(hwnd);
+                0
+            }
             WM_TIMER => {
                 a.poll_updates();
                 let reservation_changed = a.reservation.borrow_mut().poll();
@@ -2528,6 +2610,7 @@ unsafe extern "system" fn desktop_proc(
                 {
                     return instance::RETRY;
                 }
+                a.finish_intro();
                 a.open_editor();
                 0
             }
@@ -2547,6 +2630,7 @@ unsafe extern "system" fn desktop_proc(
             }
             WM_DESTROY => {
                 a.accepts_relaunch.set(false);
+                a.close_intro();
                 let updates = a.update_window.hwnd.get();
                 if !updates.is_null() {
                     DestroyWindow(updates);
@@ -2583,7 +2667,15 @@ unsafe extern "system" fn tray_proc(
     unsafe {
         if msg == TRAY_MSG {
             let a = app();
-            match lparam as u32 & 0xffff {
+            let event = lparam as u32 & 0xffff;
+            if matches!(
+                event,
+                WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK | WM_CONTEXTMENU
+            ) {
+                // Using the tray during the launch intro shows the clocks at once.
+                a.finish_intro();
+            }
+            match event {
                 WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => a.reveal_desktop(),
                 NIN_BALLOONUSERCLICK => a.open_editor(),
                 WM_CONTEXTMENU => a.menu(),

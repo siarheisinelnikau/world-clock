@@ -26,6 +26,9 @@ Quit a running copy from the tray before rebuilding into the same `dist/WorldClo
 | --- | --- |
 | `src/app.rs` | Application startup, settings, tray, and event handling |
 | `src/app/update_window.rs` | Native Updates window, status, controls, and installation handoff |
+| `src/app/intro_window.rs` | Launch intro window, its frame timer, skipping, and the desktop cards' reveal |
+| `src/intro.rs` | Launch intro timeline and the steel globe-clock scene |
+| `src/canvas.rs` | GDI+ drawing into the intro's per-pixel-alpha layered window |
 | `src/instance.rs` | Primary-instance ownership and Windows relaunch forwarding |
 | `src/desktop.rs` | Keep desktop widgets visible when Explorer raises the desktop |
 | `src/appearance.rs` | Card styles and the visual appearance editor |
@@ -41,6 +44,8 @@ Quit a running copy from the tray before rebuilding into the same `dist/WorldClo
 | `src/update.rs` | Compatibility with older update helpers |
 
 `--capture-settings C:/absolute/settings.png --language ru --theme dark` prints the actual native Settings client to PNG and exits. It uses fixture clocks, disables network/tray/monitoring, and never loads or saves user preferences. Language codes: `en`, `ru`, `fr`, `de`, `es`, `it`; themes: `light`, `dark`. This static proof does not certify idle or interactive behavior.
+
+`--preview-intro [--theme light|dark] [--language ru]` plays the launch intro with fixture clocks and exits a few seconds after the cards appear. Like the capture mode it never loads or saves preferences, skips the single-instance hand-off, and starts no tray icon, taskbar clocks, monitoring, or network checks, so it can run beside an installed copy. It plays even when Windows animation effects are off.
 
 `--preview-style` opens an isolated appearance editor without changing saved settings. `--verify-overlays` writes `overlay-verification.log` with Windows hit-test and position checks. `--inspect-taskbar` writes taskbar accessibility diagnostics. Logs and build output are ignored by Git.
 

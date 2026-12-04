@@ -10,11 +10,17 @@ Use the search box under **Time zone** to filter the list by a city shown in Win
 
 Optional settings include 12-hour time, desktop seconds, always on top, and starting with Windows. Startup is off by default.
 
+## Launch intro
+
+When World Clock starts, a short intro plays in the middle of the screen: a steel globe-clock draws its ring, the hour marks pop in, the meridians slide by, and the hands sweep to your local time while a 24-hour band marks where the day stands. The window then opens from the dial's centre and your desktop clocks appear one after another, briefly above other windows so you can see them arrive. The whole intro takes under two seconds. Click it or press any key to run the ending at once; using the tray icon during the intro shows the clocks immediately.
+
+Turn off **Show intro on launch**, next to **Theme** in Settings, to start straight with the clocks. Like Language and Theme, it is saved as soon as you click it. The intro is also skipped when Windows starts World Clock at sign-in, when Windows animation effects are disabled, and when World Clock opens Settings on startup, for example after an update.
+
 ## Interface language and theme
 
 The **Language** and **Theme** dropdowns in Settings apply immediately and save independently of unfinished clock edits. Choose English, Русский, Français, Deutsch, Español, or Italiano, and choose Light or Dark. English and Dark are used when the profile has no saved choice. Language changes include Settings, Appearance, Updates, tray commands, date names, and relative days. Clock labels, content templates, and Windows time-zone identifiers remain unchanged. Windows supplies localized zone descriptions and native common dialogs; detailed technical failures may retain their originating language.
 
-Settings, Appearance, and Updates can each be moved with the title bar and resized at the border. They remember their separate positions and sizes between launches and move back into an available work area if a monitor is removed. If Windows animation effects are disabled, the mechanical second hand ticks and the taskbar backdrop changes immediately.
+Settings, Appearance, and Updates can each be moved with the title bar and resized at the border. They remember their separate positions and sizes between launches and move back into an available work area if a monitor is removed. If Windows animation effects are disabled, the mechanical second hand ticks, the taskbar backdrop changes immediately, and the launch intro is skipped.
 
 The interface theme covers Settings, Appearance, and Updates. A clock's own face colors and transparency are part of its saved design and remain independent of this preference.
 

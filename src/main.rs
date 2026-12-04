@@ -2,10 +2,12 @@
 
 mod app;
 mod appearance;
+mod canvas;
 mod capture;
 mod desktop;
 mod i18n;
 mod instance;
+mod intro;
 mod render;
 mod render_diagnostic;
 mod reservation;

@@ -77,6 +77,8 @@ Your **In taskbar** selections remain independent of Windows' **Show time and da
 
 Use **Language** and **Theme** along the bottom of Settings to switch between English, Русский, Français, Deutsch, Español, and Italiano, and between **Light** and **Dark**. Both preferences apply immediately and are saved even if you cancel unfinished clock edits. The interface language also changes date labels, relative days, tray commands, and update messages. Your clock names, time-zone IDs, and content templates stay intact. English and Dark are the defaults when a profile has no saved choice.
 
+**Show intro on launch**, beside Theme, plays a short steel globe-clock intro when World Clock starts and then reveals your desktop clocks one by one. It is on by default and saved as soon as you click it. A click or any key runs the intro's ending at once. It does not play when World Clock starts with Windows or when Windows animation effects are off. See the [user guide](docs/usage.md#launch-intro).
+
 The theme covers Settings, Appearance, and Updates. Each desktop clock keeps its own user-selected colors and opacity; changing the interface theme never overwrites those designs. Windows-provided time-zone descriptions, common color dialogs, and technical error details follow Windows or their originating component.
 
 Drag the title bar or resize the border of Settings, Appearance, or Updates. Each window remembers its own position and size across restarts. Windows moved off screen return to the nearest available work area. The desktop clocks keep their separately saved position and appearance.

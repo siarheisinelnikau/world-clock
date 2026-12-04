@@ -32,6 +32,8 @@ impl TaskbarPlacement {
 }
 const PATH: &str = "Software\\WorldClock";
 const RUN_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+/// Windows passes this at sign-in, where World Clock starts without its launch intro.
+pub const AUTOSTART_ARG: &str = "--autostart";
 
 #[derive(Clone, Debug)]
 pub struct Profile(String);
@@ -104,6 +106,8 @@ pub struct Settings {
     pub taskbar_text_background: bool,
     #[serde(default = "default_update_checks", alias = "check_updates")]
     pub check_updates_on_startup: bool,
+    #[serde(default = "default_show_intro")]
+    pub show_intro: bool,
     pub x: i32,
     pub y: i32,
 }
@@ -150,6 +154,7 @@ impl Default for Settings {
             taskbar_placement: TaskbarPlacement::Hide,
             taskbar_text_background: true,
             check_updates_on_startup: true,
+            show_intro: true,
             x: i32::MIN,
             y: i32::MIN,
         }
@@ -222,6 +227,7 @@ impl Settings {
             taskbar_placement: TaskbarPlacement::Hide,
             taskbar_text_background: true,
             check_updates_on_startup: true,
+            show_intro: true,
             x: flags[4].parse().ok()?,
             y: flags[5].parse().ok()?,
         };
@@ -297,6 +303,10 @@ fn default_update_checks() -> bool {
 }
 
 fn default_taskbar_effect() -> bool {
+    true
+}
+
+fn default_show_intro() -> bool {
     true
 }
 
@@ -386,10 +396,23 @@ fn write_string(path: &str, name: &str, value: &str) -> Result<(), String> {
 pub fn startup_enabled() -> bool {
     read_string(RUN_PATH, "WorldClock").is_some()
 }
+fn startup_command(exe: &std::path::Path) -> String {
+    format!("\"{}\" {AUTOSTART_ARG}", exe.display())
+}
+/// Marks a sign-in entry written by an earlier version for this executable, so Windows starts
+/// it without the launch intro.
+pub fn refresh_startup_command() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if read_string(RUN_PATH, "WorldClock") == Some(format!("\"{}\"", exe.display())) {
+        let _ = write_string(RUN_PATH, "WorldClock", &startup_command(&exe));
+    }
+}
 pub fn set_startup(enabled: bool) -> Result<(), String> {
     if enabled {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        write_string(RUN_PATH, "WorldClock", &format!("\"{}\"", exe.display()))
+        write_string(RUN_PATH, "WorldClock", &startup_command(&exe))
     } else {
         let status = unsafe {
             RegDeleteKeyValueW(
@@ -412,6 +435,12 @@ pub fn set_startup(enabled: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_entries_start_without_the_intro() {
+        let command = startup_command(std::path::Path::new(r"C:\Apps\WorldClock.exe"));
+        assert_eq!(command, r#""C:\Apps\WorldClock.exe" --autostart"#);
+    }
 
     #[test]
     fn taskbar_modes_round_trip_and_migrate_the_previous_checkbox() {
@@ -483,6 +512,26 @@ mod tests {
             Settings::decode("WORLD_CLOCK_1\n0\t0\t0\t1\t100\t200\n@local\tLocal\t1\t1\n").unwrap();
         assert_eq!(legacy.language, crate::i18n::Language::English);
         assert_eq!(legacy.theme, crate::theme::Theme::Dark);
+    }
+
+    #[test]
+    fn intro_preference_round_trips_and_defaults_on_for_older_settings() {
+        let mut settings = Settings::default();
+        assert!(settings.show_intro);
+        settings.show_intro = false;
+        let restored = Settings::decode(&settings.encode()).unwrap();
+        assert!(!restored.show_intro);
+        assert_eq!(restored.clocks, settings.clocks);
+        let mut older = serde_json::to_value(&settings).unwrap();
+        older.as_object_mut().unwrap().remove("show_intro");
+        assert!(
+            Settings::decode(&format!("WORLD_CLOCK_3\n{older}"))
+                .unwrap()
+                .show_intro
+        );
+        let legacy =
+            Settings::decode("WORLD_CLOCK_1\n0\t0\t0\t1\t100\t200\n@local\tLocal\t1\t1\n").unwrap();
+        assert!(legacy.show_intro);
     }
 
     #[test]
